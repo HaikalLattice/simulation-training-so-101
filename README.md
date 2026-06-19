@@ -148,5 +148,41 @@ You can either download them ahead of time, or as you get to them in the course.
 - `lerobot_eval` - Model evaluation script
 - `lerobot_push_dataset` - LeRobot Dataset push to hub script
 
+## Automated dataset generation (cube pick-and-place)
+
+Generate LeRobot demonstrations automatically with a scripted oracle (no leader arm,
+no keyboard). Only episodes the environment marks as success (cube released in the
+target zone and held) are saved; failed attempts are discarded automatically.
+
+Run the diagnostics first to confirm IK, grasp, and placement before bulk generation:
+
+```bash
+# Gate 1: IK tracks fixed waypoints (every error should be < 0.03 m)
+python source/sim_to_real_so101/scripts/run_oracle.py \
+  --task Lerobot-So101-Cube-To-Zone-Eval --ik_waypoints
+
+# Gates 2-3: the oracle grasps and places the cube (aim for >=4/5 successes)
+python source/sim_to_real_so101/scripts/run_oracle.py \
+  --task Lerobot-So101-Cube-To-Zone-Eval --num_episodes 5
+```
+
+Then generate (with domain randomization and perturbation-recovery), and push:
+
+```bash
+python source/sim_to_real_so101/scripts/auto_generate_dataset.py \
+  --task Lerobot-So101-Cube-To-Zone-DR-Eval \
+  --num_episodes 1000 --perturb \
+  --repo_id <you>/so101_cube_sim --repo_root datasets/so101_cube_sim
+
+python source/sim_to_real_so101/scripts/lerobot_push_dataset.py \
+  --repo-id <you>/so101_cube_sim --root datasets/so101_cube_sim
+```
+
+Cube/target geometry, gripper open/closed angles, and table heights are calibration
+constants in `source/sim_to_real_so101/tasks/cube_to_zone_env_cfg.py` and
+`source/sim_to_real_so101/utils/cube_oracle.py`; tune them at the diagnostic gates.
+Pure-logic unit tests (oracle, perturbations) live in
+`source/sim_to_real_so101/unit_tests/` and run without Isaac via `pytest`.
+
 ## Contributions
 We are not currently accepting contributions for this project.
