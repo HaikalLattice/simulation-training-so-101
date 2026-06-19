@@ -401,3 +401,194 @@ def vial_placed_on_rack_termination(
 
     return confirmed
 
+
+def cube_grasped(
+    env: ManagerBasedRLEnv,
+    contact_sensor_cfg: SceneEntityCfg,
+    cube_name: str = "cube",
+    min_height: float = 0.06,
+    warmup_steps: int = 30,
+    force_threshold: float = 2.0,
+) -> torch.Tensor:
+    """Return per-env grasp flag (num_envs, 1) for a single cube.
+
+    Grasped if the gripper jaw has contact force above ``force_threshold`` and the
+    cube center is above ``min_height``; stays grasped while contact is maintained
+    (hysteresis); released when contact is lost. Ignores the first ``warmup_steps``.
+    """
+    num_envs = env.num_envs
+    device = env.device
+
+    if not hasattr(cube_grasped, "_prev_grasped"):
+        cube_grasped._prev_grasped = torch.zeros(num_envs, dtype=torch.bool, device=device)
+    if not hasattr(cube_grasped, "_is_holding"):
+        cube_grasped._is_holding = torch.zeros(num_envs, dtype=torch.bool, device=device)
+
+    current_step = env.episode_length_buf
+    in_warmup = current_step < warmup_steps
+    just_reset = current_step <= 1
+    cube_grasped._is_holding[just_reset] = False
+    cube_grasped._prev_grasped[just_reset] = False
+
+    contact_sensor: ContactSensor = env.scene[contact_sensor_cfg.name]
+    contact_forces = contact_sensor.data.force_matrix_w
+    contact_force_norm = torch.linalg.vector_norm(contact_forces, dim=-1)
+    contact_per_filter = contact_force_norm.sum(dim=1)  # (num_envs, num_filters)
+
+    cube: RigidObject = env.scene[cube_name]
+    cube_z = cube.data.root_pos_w[:, 2]
+
+    has_contact = contact_per_filter[:, 0] > force_threshold
+    is_lifted = cube_z > min_height
+    new_grasp = has_contact & is_lifted & (~cube_grasped._is_holding)
+
+    was_holding = cube_grasped._is_holding.clone()
+    cube_grasped._is_holding = (was_holding & has_contact) | new_grasp
+    is_grasped = cube_grasped._is_holding & (~in_warmup)
+
+    prev = cube_grasped._prev_grasped
+    if (is_grasped & (~prev)).any():
+        print(f"[GRASP] cube grasped in env(s): {torch.where(is_grasped & (~prev))[0].tolist()}")
+    if ((~is_grasped) & prev).any():
+        print(f"[RELEASE] cube released in env(s): {torch.where((~is_grasped) & prev)[0].tolist()}")
+    cube_grasped._prev_grasped = is_grasped.clone()
+
+    return is_grasped.float().unsqueeze(-1)
+
+
+def cube_placed_in_zone(
+    env: ManagerBasedRLEnv,
+    contact_sensor_cfg: SceneEntityCfg,
+    cube_name: str = "cube",
+    target_xy: tuple[float, float] = (0.18, 0.08),
+    target_radius: float = 0.035,
+    place_z_max: float = 0.06,
+    warmup_steps: int = 30,
+    grasp_history_window: int = 20,
+    force_threshold: float = 2.0,
+) -> torch.Tensor:
+    """Return per-env placement flag (num_envs, 1).
+
+    The cube counts as placed when: past warmup; its XY is within ``target_radius`` of
+    the target zone; its Z is at/below ``place_z_max`` (resting on the table); it was
+    grasped within the last ``grasp_history_window`` steps; and it is no longer grasped
+    (released). The flag latches once set per episode.
+    """
+    num_envs = env.num_envs
+    device = env.device
+
+    if not hasattr(cube_placed_in_zone, "_grasp_history"):
+        cube_placed_in_zone._grasp_history = torch.zeros(
+            num_envs, grasp_history_window, dtype=torch.bool, device=device
+        )
+        cube_placed_in_zone._history_idx = 0
+        cube_placed_in_zone._placed_flags = torch.zeros(num_envs, dtype=torch.bool, device=device)
+
+    current_step = env.episode_length_buf
+    in_warmup = current_step < warmup_steps
+    just_reset = current_step <= 1
+    if just_reset.any():
+        cube_placed_in_zone._grasp_history[just_reset] = False
+        cube_placed_in_zone._placed_flags[just_reset] = False
+
+    contact_sensor: ContactSensor = env.scene[contact_sensor_cfg.name]
+    contact_forces = contact_sensor.data.force_matrix_w
+    contact_force_norm = torch.linalg.vector_norm(contact_forces, dim=-1)
+    contact_per_filter = contact_force_norm.sum(dim=1)
+    grasped_now = contact_per_filter[:, 0] > force_threshold
+
+    cube_placed_in_zone._grasp_history[:, cube_placed_in_zone._history_idx] = grasped_now
+    grasped_recently = cube_placed_in_zone._grasp_history.any(dim=1)
+    cube_placed_in_zone._history_idx = (
+        cube_placed_in_zone._history_idx + 1
+    ) % grasp_history_window
+
+    cube: RigidObject = env.scene[cube_name]
+    cube_pos_w = cube.data.root_pos_w  # (num_envs, 3)
+    target_w = env.scene.env_origins[:, :2] + torch.tensor(
+        target_xy, device=device, dtype=cube_pos_w.dtype
+    )
+    xy_dist = torch.linalg.vector_norm(cube_pos_w[:, :2] - target_w, dim=-1)
+
+    in_zone = xy_dist < target_radius
+    on_table = cube_pos_w[:, 2] < place_z_max
+    released = ~grasped_now
+
+    newly_placed = (
+        in_zone & on_table & released & grasped_recently & (~in_warmup)
+        & (~cube_placed_in_zone._placed_flags)
+    )
+    if newly_placed.any():
+        print(f"[ZONE] cube placed in env(s): {torch.where(newly_placed)[0].tolist()}")
+    cube_placed_in_zone._placed_flags = cube_placed_in_zone._placed_flags | newly_placed
+
+    placed = cube_placed_in_zone._placed_flags & (~in_warmup)
+    return placed.float().unsqueeze(-1)
+
+
+def cube_placed_in_zone_termination(
+    env: ManagerBasedRLEnv,
+    contact_sensor_cfg: SceneEntityCfg,
+    cube_name: str = "cube",
+    target_xy: tuple[float, float] = (0.18, 0.08),
+    target_radius: float = 0.035,
+    place_z_max: float = 0.06,
+    warmup_steps: int = 30,
+    grasp_history_window: int = 20,
+    force_threshold: float = 2.0,
+    confirm_steps: int = 25,
+) -> torch.Tensor:
+    """Authoritative success signal (num_envs,).
+
+    Detects the placement event via ``cube_placed_in_zone`` then re-verifies the cube
+    stays in-zone, on-table, and released for ``confirm_steps`` consecutive steps.
+    """
+    num_envs = env.num_envs
+    device = env.device
+
+    placed = cube_placed_in_zone(
+        env=env,
+        contact_sensor_cfg=contact_sensor_cfg,
+        cube_name=cube_name,
+        target_xy=target_xy,
+        target_radius=target_radius,
+        place_z_max=place_z_max,
+        warmup_steps=warmup_steps,
+        grasp_history_window=grasp_history_window,
+        force_threshold=force_threshold,
+    ).squeeze(-1).bool()
+
+    if not hasattr(env, "_cube_success_counter"):
+        env._cube_success_counter = torch.zeros(num_envs, dtype=torch.long, device=device)
+        env._cube_confirm_active = torch.zeros(num_envs, dtype=torch.bool, device=device)
+
+    reset_mask = env.episode_length_buf <= 1
+    env._cube_success_counter[reset_mask] = 0
+    env._cube_confirm_active[reset_mask] = False
+
+    newly = placed & (~env._cube_confirm_active)
+    env._cube_confirm_active[newly] = True
+    env._cube_success_counter[newly] = 0
+
+    # Re-verify live physics conditions.
+    contact_sensor: ContactSensor = env.scene[contact_sensor_cfg.name]
+    contact_forces = contact_sensor.data.force_matrix_w
+    contact_per_filter = torch.linalg.vector_norm(contact_forces, dim=-1).sum(dim=1)
+    grasped_now = contact_per_filter[:, 0] > force_threshold
+
+    cube: RigidObject = env.scene[cube_name]
+    cube_pos_w = cube.data.root_pos_w
+    target_w = env.scene.env_origins[:, :2] + torch.tensor(
+        target_xy, device=device, dtype=cube_pos_w.dtype
+    )
+    xy_dist = torch.linalg.vector_norm(cube_pos_w[:, :2] - target_w, dim=-1)
+    still_valid = (xy_dist < target_radius) & (cube_pos_w[:, 2] < place_z_max) & (~grasped_now)
+
+    env._cube_success_counter = torch.where(
+        env._cube_confirm_active & still_valid,
+        env._cube_success_counter + 1,
+        torch.zeros_like(env._cube_success_counter),
+    )
+    env._cube_confirm_active[env._cube_success_counter == 0] = False
+    return env._cube_success_counter >= confirm_steps
+
