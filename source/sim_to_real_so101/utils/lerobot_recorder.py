@@ -28,6 +28,17 @@ from carb.eventdispatcher import get_eventdispatcher, Event
 from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
 
+class _FakeEvent:
+    """Minimal stand-in for a carb Event.
+
+    The recorder's event handlers only read ``event_name``, so a programmatic
+    caller can trigger save/cancel without constructing a real carb Event.
+    """
+
+    def __init__(self, event_name: str):
+        self.event_name = event_name
+
+
 class LeRobotRecorder:
 
     STOP_RECORDING_EVENT: str = "lerobot_so101_teleop.stop_recording"
@@ -269,6 +280,23 @@ class LeRobotRecorder:
 
         self.dataset.add_frame(frame)
 
+    def save_episode_now(self):
+        """Programmatically save the current episode (no carb event needed)."""
+        self.save_episode(_FakeEvent(self.STOP_RECORDING_EVENT))
+
+    def cancel_episode_now(self):
+        """Programmatically discard the current episode (no carb event needed)."""
+        self.cancel_recording(_FakeEvent(self.CANCEL_RECORDING_EVENT))
+
+    def close(self):
+        """Block until queued episodes are written, then stop the processor thread."""
+        self.episode_queue.join()
+        self.episode_processor_stop_event.set()
+        if self.episode_processor_thread is not None:
+            self.episode_processor_thread.join(timeout=5.0)
+            self.episode_processor_thread = None
+        print("[INFO]: Recorder closed; processor thread joined.")
+
     def save_episode(self, event: Event):
         if event.event_name == self.STOP_RECORDING_EVENT:
 
@@ -314,7 +342,7 @@ class LeRobotRecorder:
 
             self.action_buffers_tensor = None
             self.observation_buffer_tensor = None
-            self.rgb_buffer_tensor = {}
+            self.rgb_buffer_tensors = {}
             self.depth_buffer_tensors = {}
             self.instance_id_seg_buffers_tensors = {}
             self.current_frame = 0
@@ -325,7 +353,7 @@ class LeRobotRecorder:
             print(f"[INFO]: Cancelled recording.")
             self.action_buffers_tensor = None
             self.observation_buffer_tensor = None
-            self.rgb_buffer_tensor = {}
+            self.rgb_buffer_tensors = {}
             self.current_frame = 0
             print("[INFO]: Cleared buffers")
             print(f"[INFO]: Episode cancelled.")
@@ -483,7 +511,7 @@ class LeRobotRecorder:
         frames_rgb = frames.astype(np.uint8) if frames.dtype != np.uint8 else frames
         self._save_video(frames_rgb, camera_name, "instance_id_segmentation", episode_index)
 
-    def _del__(self):
+    def __del__(self):
         # stop the episode processor thread
         self.episode_processor_stop_event.set()
         self.episode_processor_thread.join(timeout=0.1)
