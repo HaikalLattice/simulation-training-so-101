@@ -95,3 +95,40 @@ gym.register(
     },
 )
 
+
+gym.register(
+    id="Lerobot-So101-Cube-To-Zone",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.cube_to_zone_env_cfg:CubeToZoneEnvCfg",
+    },
+)
+
+gym.register(
+    id="Lerobot-So101-Cube-To-Zone-DR",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.cube_to_zone_env_cfg:CubeToZoneDREnvCfg",
+    },
+)
+
+gym.register(
+    id="Lerobot-So101-Cube-To-Zone-Eval",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.cube_to_zone_env_cfg:CubeToZoneEvalEnvCfg",
+    },
+)
+
+gym.register(
+    id="Lerobot-So101-Cube-To-Zone-DR-Eval",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.cube_to_zone_env_cfg:CubeToZoneEvalDREnvCfg",
+    },
+)
+
