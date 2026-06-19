@@ -381,3 +381,24 @@ def reset_vials_rack(
             _, _ = random_asset_pose(env, env_ids, v, pose_range_z_fixed, pos_offset)
             zero_velocity = torch.zeros((len(env_ids), 6), device=v.device)
             v.write_root_velocity_to_sim(zero_velocity, env_ids=env_ids)
+
+
+def reset_cube(
+    env,
+    env_ids: torch.Tensor,
+    cube_name: str,
+    pose_range: dict[str, tuple[float, float]],
+    fixed_cube_z: float,
+):
+    """Randomize the cube's XY position and yaw at reset, keeping it resting on the table.
+
+    Mirrors the loose-vial branch of ``reset_vials_rack``: the cube is dropped at a
+    fixed Z (table height) with sampled XY and yaw offsets relative to its default pose.
+    """
+    cube: RigidObject = env.scene[cube_name]
+    pose_range_z_fixed = {**pose_range, "z": (0.0, 0.0)}
+    default_z = cube.data.default_root_state[env_ids[0], 2].item()
+    pos_offset = {"z": fixed_cube_z - default_z}
+    random_asset_pose(env, env_ids, cube, pose_range_z_fixed, pos_offset)
+    zero_velocity = torch.zeros((len(env_ids), 6), device=cube.device)
+    cube.write_root_velocity_to_sim(zero_velocity, env_ids=env_ids)
